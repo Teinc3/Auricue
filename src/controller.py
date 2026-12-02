@@ -1,9 +1,11 @@
 import asyncio
+import random
 import time
 from collections import deque
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
+from google.genai.errors import ServerError
 
 from .lib import (
     BluetoothAdapter,
@@ -13,6 +15,7 @@ from .lib import (
 )
 from .logger import close_session_log, logger, open_session_log
 from .models import (
+    AgentCue,
     CueType,
     CueWeight,
     DeepgramResults,
@@ -30,6 +33,9 @@ class Controller:
     COMPACT_CHUNK = 50
     CUE_HISTORY_MAX = 15
     CUE_COOLDOWN = 5.0
+    GEMINI_RETRY_BASE = 1.0
+    GEMINI_RETRY_MAX = 5
+    GEMINI_429_OFFSET = 5.0 # Additional offset for a 429 response
 
     def __init__(self) -> None:
         self.bt = BluetoothAdapter()
@@ -56,6 +62,15 @@ class Controller:
         msg = { "type": event_type, **payload }
         for q in self.subscribers:
             q.put_nowait(msg)
+
+    async def emit_gemini_down(
+        self, message: str = "Gemini is down, no cues will be activated"
+    ) -> None:
+        """Emit alert when Gemini 503 retries are exhausted."""
+
+        logger.error(message)
+        self.emit("error", source="gemini", message=message)
+        await self.bt.speak(message)
 
     def set_devices(
         self, device_in: int | None = None, device_out: int | None = None
@@ -124,6 +139,8 @@ class Controller:
         self._seq = 0
         self._last_cue = -self.CUE_COOLDOWN
         self._stream_t0 = 0.0
+        self._retry_timestamps: list[float] = []
+        self._gemini_disabled = False
 
     async def _timed_stream(self) -> AsyncIterator[bytes]:
         """Wrap audio stream, anchoring stream_t0 upon first yielded chunk."""
@@ -172,7 +189,8 @@ class Controller:
             line = f"Speaker {spk_idx}: {text}"
             logger.info("[%dms] %s", dg_ms, line)
             self.window.append(line)
-            self.cue_queue.put_nowait((sent, line, dg_ms))
+            if not self._gemini_disabled:
+                self.cue_queue.put_nowait((sent, line, dg_ms))
             self.emit(
                 "sentence", id=sent.id, seq_num=self._seq, speaker_idx=spk_idx,
                 transcript=text, confidence=alt.confidence,
@@ -185,7 +203,7 @@ class Controller:
         """Summarise oldest COMPACT_CHUNK lines in background and update DB."""
 
         batch = self.window if flush else self.window[:self.COMPACT_CHUNK]
-        if not batch:
+        if self._gemini_disabled or not batch:
             return
         spk_ctx = { k: v.context for k, v in self.speakers.items() }
         res = await self.agent.summarise_context(
@@ -205,6 +223,38 @@ class Controller:
             ]
         )
 
+    async def _generate_cue_with_backoff(
+        self, lines: list[str], spk_ctx: dict[int, str]
+    ) -> AgentCue | None:
+        """Query Gemini with jittered exponential backoff on 503."""
+
+        while True:
+            try:
+                cue = await self.agent.generate_cue(
+                    "\n".join(lines), history=self.window[:-len(lines)],
+                    context=self.session.context, cues=list(self.recent_cues),
+                    speakers=spk_ctx, weights=self.session.weights,
+                    primary_speaker=self.session.primary_speaker
+                )
+                self._retry_timestamps.clear() # w/out errors
+                return cue
+            except ServerError as e:
+                self._retry_timestamps.append(time.monotonic())
+                attempts = len(self._retry_timestamps)
+                if attempts >= self.GEMINI_RETRY_MAX:
+                    self._gemini_disabled = True
+                    await self.emit_gemini_down()
+                    return None
+                delay = self.GEMINI_RETRY_BASE * (2 ** (attempts - 1))
+                wait_s = random.uniform(delay / 2, delay)
+                if e.code == 429:
+                    wait_s += self.GEMINI_429_OFFSET
+                logger.warning(
+                    "Gemini {%d} (%d/%d), retrying in %.2fs",
+                    e.code, attempts, self.GEMINI_RETRY_MAX, wait_s
+                )
+                await asyncio.sleep(wait_s)
+
     async def _cue_worker(self) -> None:
         """Coalesce queued sentences, query Gemini, and speak cues."""
 
@@ -216,12 +266,9 @@ class Controller:
                 lines.append(line)
             spk_ctx = { k: v.context for k, v in self.speakers.items() }
             t0 = time.monotonic()
-            cue = await self.agent.generate_cue(
-                "\n".join(lines), history=self.window[:-len(lines)],
-                context=self.session.context, cues=list(self.recent_cues),
-                speakers=spk_ctx, weights=self.session.weights,
-                primary_speaker=self.session.primary_speaker
-            )
+            cue = await self._generate_cue_with_backoff(lines, spk_ctx)
+            if self._gemini_disabled:
+                return
             agent_ms = int((time.monotonic() - t0) * 1000)
             if not cue:
                 logger.debug("[%dms | %dms] No cue", dg_ms, agent_ms)

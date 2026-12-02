@@ -4,6 +4,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from google.genai.errors import ServerError
+
 
 from ..models import AgentCue, ContextSummary, CueType, CueWeight
 
@@ -120,6 +122,8 @@ class GeminiAdapter:
         primary_speaker: int | None = None
     ) -> AgentCue | None:
         """Stream response from Gemini and return structured AgentCue."""
+
+        raise ServerError(503, {"message": "Gemini is down, no cues will be activated"})
 
         if weights and all(w == CueWeight.NONE for w in weights.values()):
             return None
