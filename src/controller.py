@@ -181,6 +181,13 @@ class Controller:
                 end_time=sent.end_time.isoformat()
             )
 
+            # Cancel TTS loop, if currently pri speaker speaking AND cue playing
+            if (
+                self.primary_speaker is not None
+                and self.primary_speaker == spk_idx
+            ):
+                self.bt.cancel()
+
     async def _compact_context(self, flush: bool = False) -> None:
         """Summarise oldest COMPACT_CHUNK lines in background and update DB."""
 
@@ -229,12 +236,25 @@ class Controller:
             self.recent_cues.append(f"[{cue.cue_type}] {cue.content}")
             src = cue.source.model_dump() if cue.source else None
             cooling = (time.monotonic() - self._last_cue) < self.CUE_COOLDOWN
+            
+            # If primary speaker and not important, toggle suppress manually
             surfaced = cue.important or not cooling
+
+            is_speaking = (
+                self.primary_speaker is not None
+                and target_sent.speaker_id == self.speakers[self.primary_speaker].id
+            )
+            if is_speaking and not cue.important:
+                # suppress
+                surfaced = False
+
             live_ctx = LiveContext(
                 sentence_id=target_sent.id, cue_type=cue.cue_type, source=src,
                 agent_latency=agent_ms, content=cue.content,
                 important=cue.important, surfaced=surfaced
             )
+
+            # If primary speaker and not important, toggle suppress manually
             await self.db.save(live_ctx)
             self.emit(
                 "cue", sentence_id=target_sent.id,
