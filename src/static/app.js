@@ -18,6 +18,9 @@ const el = {
   weightStrategy: document.getElementById("weight-strategy"),
   feed: document.getElementById("feed"),
   emptyFeed: document.getElementById("empty-feed"),
+  errorBanner: document.getElementById("error-banner"),
+  errorBannerText: document.getElementById("error-banner-text"),
+  errorBannerClose: document.getElementById("error-banner-close"),
 };
 
 function connectWs() {
@@ -48,6 +51,7 @@ async function handleWsEvent(msg) {
       await refreshSessions(activeSessionId);
       loadSpeaker();
       if (!wasRunning) {
+        clearError();
         el.feed.innerHTML = '<div id="empty-feed" class="empty-feed"><span>Listening for speech...</span></div>';
         el.emptyFeed = document.getElementById("empty-feed");
         renderContext("", []);
@@ -64,7 +68,19 @@ async function handleWsEvent(msg) {
     syncWeights(msg.weights);
   } else if (msg.type === "speaker") {
     syncSpeaker(msg);
+  } else if (msg.type === "error") {
+    showError(msg.message || "An error occurred.");
   }
+}
+
+function showError(message) {
+  el.errorBannerText.textContent = message;
+  el.errorBanner.hidden = false;
+}
+
+function clearError() {
+  el.errorBanner.hidden = true;
+  el.errorBannerText.textContent = "";
 }
 
 function isLiveView() {
@@ -315,6 +331,8 @@ async function loadSessionHistory(sessionId) {
 }
 
 function bindEvents() {
+  el.errorBannerClose.addEventListener("click", clearError);
+
   el.btn.addEventListener("click", () => {
     if (!ws || ws.readyState !== WebSocket.OPEN || el.btn.disabled) return;
     if (isRunning) {

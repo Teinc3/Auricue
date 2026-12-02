@@ -177,3 +177,11 @@ Bidirectional channel between UI and Controller for session orchestration and re
   ```json
   { "type": "weights", "weights": { "FACT": "MEDIUM", "CONTEXT": "MEDIUM", "STRATEGY": "HIGH" } }
   ```
+- `error`: Non-fatal runtime error broadcast (e.g., Gemini unavailable after retries exhausted).
+  ```json
+  {
+    "type": "error",
+    "source": "gemini",
+    "message": "Gemini is down, no cues will be activated"
+  }
+  ```

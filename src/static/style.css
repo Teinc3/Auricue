@@ -445,3 +445,31 @@ body {
 .cue-source a:hover {
   text-decoration: underline;
 }
+
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(218, 54, 51, 0.16);
+  border-bottom: 1px solid var(--color-danger);
+  color: #ffa198;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+.error-banner[hidden] {
+  display: none;
+}
+
+.error-banner-close {
+  background: none;
+  border: none;
+  color: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
